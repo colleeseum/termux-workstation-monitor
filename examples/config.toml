@@ -1,0 +1,43 @@
+# Sampling interval in seconds.
+[monitor]
+interval_seconds = 300
+
+# Runtime notification state is stored separately in runtime.json so it can
+# be changed without restarting the collector. This is the initial default.
+[notifications]
+enabled = true
+
+[thresholds.cpu_utilization]
+warning = 85.0
+critical = 95.0
+clear_margin = 10.0
+
+[thresholds.memory_available]
+warning_mib = 1024
+critical_mib = 512
+clear_margin_mib = 256
+
+[thresholds.swap_used]
+warning_mib = 256
+critical_mib = 512
+clear_margin_mib = 128
+
+[thresholds.temperature.cpu]
+warning_c = 80.0
+critical_c = 90.0
+clear_margin_c = 3.0
+
+[thresholds.temperature.gpu]
+warning_c = 75.0
+critical_c = 85.0
+clear_margin_c = 3.0
+
+[thresholds.temperature.battery]
+warning_c = 42.0
+critical_c = 45.0
+clear_margin_c = 3.0
+
+[thresholds.temperature.usb]
+warning_c = 45.0
+critical_c = 50.0
+clear_margin_c = 3.0

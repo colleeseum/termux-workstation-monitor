@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "termux-workstation-monitor"
+version = "1.0.0"
+description = "A lightweight health and diagnostics monitor for Termux desktop workstations"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "BSD-3-Clause"}
+authors = [
+  {name = "Serge Colle"}
+]
+keywords = ["termux", "android", "dex", "monitoring", "temperature", "prometheus"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "License :: OSI Approved :: BSD License",
+  "Operating System :: Android",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Topic :: System :: Monitoring"
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/YOUR-GITHUB-USER/termux-workstation-monitor"
+Issues = "https://github.com/YOUR-GITHUB-USER/termux-workstation-monitor/issues"
+
+[project.scripts]
+workstation-monitor = "workstation_monitor.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

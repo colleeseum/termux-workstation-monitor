@@ -1,0 +1,68 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True, slots=True)
+class Sample:
+    timestamp: str
+    monitor_version: str
+    uptime_text: str
+    cpu_utilization_pct: float
+    mem_total_kb: int
+    mem_free_kb: int
+    mem_available_kb: int
+    buffers_kb: int
+    cached_kb: int
+    swap_total_kb: int
+    swap_used_kb: int
+    swap_in_pages: int
+    swap_out_pages: int
+    io_pressure_some_avg10: float
+    io_pressure_some_avg60: float
+    io_pressure_some_avg300: float
+    io_pressure_some_total_us: int
+    io_pressure_full_avg10: float
+    io_pressure_full_avg60: float
+    io_pressure_full_avg300: float
+    io_pressure_full_total_us: int
+    storage_total_bytes: int
+    storage_used_bytes: int
+    storage_free_bytes: int
+    storage_used_pct: float
+    chromium_processes: int
+    chromium_rss_kb: int
+    chromium_cpu_pct: float
+    chromium_fds: int
+    chromium_read_bytes: int
+    chromium_write_bytes: int
+    chromium_renderers: int
+    chromium_gpu: int
+    chromium_utility: int
+    chromium_zygote: int
+    thunderbird_processes: int
+    thunderbird_rss_kb: int
+    thunderbird_cpu_pct: float
+    thunderbird_fds: int
+    thunderbird_read_bytes: int
+    thunderbird_write_bytes: int
+    termux_x11_processes: int
+    termux_x11_rss_kb: int
+    termux_x11_cpu_pct: float
+    termux_x11_read_bytes: int
+    termux_x11_write_bytes: int
+    xfce_processes: int
+    xfce_rss_kb: int
+    xfce_cpu_pct: float
+    xfce_read_bytes: int
+    xfce_write_bytes: int
+    dbus_processes: int
+    dbus_rss_kb: int
+    dbus_cpu_pct: float
+    ssh_processes: int
+    ssh_rss_kb: int
+    ssh_cpu_pct: float
+    cpu_max_millic: int
+    gpu_millic: int
+    battery_millic: int
+    usb_millic: int

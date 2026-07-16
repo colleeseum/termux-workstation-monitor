@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import errno
+import fcntl
 import json
 import os
 import shutil
@@ -12,6 +14,7 @@ import time
 from dataclasses import asdict, fields
 from datetime import datetime
 from pathlib import Path
+from textwrap import dedent
 from typing import Any
 
 from .collectors import collect_sample as collect_system_sample, run_text
@@ -29,6 +32,7 @@ CONFIG_DIR = HOME / ".config/workstation-monitor"
 CONFIG_FILE = CONFIG_DIR / "config.toml"
 RUNTIME_FILE = LOG_DIR / "runtime.json"
 PID_FILE = LOG_DIR / "monitor.pid"
+LOCK_FILE = LOG_DIR / "monitor.lock"
 CSV_FILE = LOG_DIR / "metrics.csv"
 EVENTS_FILE = LOG_DIR / "events.log"
 SNAPSHOTS_FILE = LOG_DIR / "snapshots.log"
@@ -76,6 +80,29 @@ clear_margin_c = 3.0
 warning_c = 45.0
 critical_c = 50.0
 clear_margin_c = 3.0
+"""
+
+HELP_TEXT = """\
+Commands:
+  start [--silent] [message]       Start the collector if it is not already running.
+                                   With --silent, print nothing when already running.
+  restart [message]                Stop any running collector, then start a new one.
+  stop [message]                   Stop the running collector.
+  status                           Show monitor status, version, notifications, and recent metrics.
+  sample                           Collect one sample and print it as JSON.
+  mark|event [message]             Record an event, collect a sample, and write a snapshot.
+  snapshot|dump [message]          Write a diagnostic snapshot.
+  report                           Print a summary from metrics.csv.
+  notification status|true|false|test [message]
+                                   Show, enable, disable, or test notifications.
+  config show|path|edit|reset      Manage the configuration file.
+  help                             Show this help.
+
+Examples:
+  workstation-monitor start --silent "shell startup"
+  workstation-monitor status
+  workstation-monitor restart "fan enabled"
+  workstation-monitor stop "end of session"
 """
 
 
@@ -256,16 +283,63 @@ def pid_running(pid: int) -> bool:
     try:
         os.kill(pid, 0)
         return True
+    except OSError as exc:
+        return exc.errno == errno.EPERM
+
+
+def process_is_monitor_run(pid: int) -> bool:
+    try:
+        args = [part.decode(errors="replace") for part in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0") if part]
     except OSError:
         return False
+    if "run" not in args:
+        return False
+    return any(
+        arg == "workstation-monitor"
+        or arg.endswith("/workstation-monitor")
+        or arg == "workstation_monitor"
+        or arg.endswith("/workstation_monitor")
+        for arg in args
+    )
 
 
 def read_pid() -> int | None:
     try:
         pid = int(PID_FILE.read_text().strip())
-        return pid if pid_running(pid) else None
     except (OSError, ValueError):
+        PID_FILE.unlink(missing_ok=True)
         return None
+    if pid_running(pid) and process_is_monitor_run(pid):
+        return pid
+    PID_FILE.unlink(missing_ok=True)
+    return None
+
+
+def write_pid(pid: int) -> None:
+    tmp = PID_FILE.with_suffix(".tmp")
+    tmp.write_text(f"{pid}\n")
+    tmp.replace(PID_FILE)
+
+
+def remove_pid_if_owned(pid: int) -> None:
+    try:
+        current = int(PID_FILE.read_text().strip())
+    except (OSError, ValueError):
+        return
+    if current == pid:
+        PID_FILE.unlink(missing_ok=True)
+
+
+class MonitorLock:
+    def __enter__(self) -> "MonitorLock":
+        ensure_layout()
+        self._fh = LOCK_FILE.open("a")
+        fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, exc_type: Any, exc: BaseException | None, tb: Any) -> None:
+        fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+        self._fh.close()
 
 
 def daemon_loop(start_message: str = "") -> None:
@@ -277,8 +351,6 @@ def daemon_loop(start_message: str = "") -> None:
         running = False
     signal.signal(signal.SIGTERM, stop_handler)
     signal.signal(signal.SIGINT, stop_handler)
-    PID_FILE.write_text(str(os.getpid()))
-    log_event("monitor start" + (f": {start_message}" if start_message else ""))
     try:
         while running:
             started = time.monotonic()
@@ -293,36 +365,93 @@ def daemon_loop(start_message: str = "") -> None:
             while running and time.monotonic() < end:
                 time.sleep(min(1, end - time.monotonic()))
     finally:
-        log_event("monitor stop")
-        PID_FILE.unlink(missing_ok=True)
+        remove_pid_if_owned(os.getpid())
 
 
-def start_monitor(message: str) -> None:
-    stop_monitor(quiet=True)
+def spawn_monitor(message: str) -> int:
     ensure_layout()
     with OUT_FILE.open("a") as out, ERR_FILE.open("a") as err:
         proc = subprocess.Popen([sys.executable, "-m", "workstation_monitor", "run", message], stdout=out, stderr=err,
                                 start_new_session=True, close_fds=True)
-    time.sleep(0.1)
-    print(f"Monitor started as PID {proc.pid}")
+    write_pid(proc.pid)
+    return proc.pid
+
+
+def parse_start_args(args: list[str]) -> tuple[str, bool]:
+    silent = False
+    message_parts = []
+    for arg in args:
+        if arg == "--silent":
+            silent = True
+        else:
+            message_parts.append(arg)
+    return " ".join(message_parts).strip(), silent
+
+
+def start_monitor(message: str, *, silent: bool = False) -> None:
+    with MonitorLock():
+        pid = read_pid()
+        if pid is not None:
+            if not silent:
+                print(f"Monitor already running as PID {pid}")
+            return
+        pid = spawn_monitor(message)
+        log_event("monitor start" + (f": {message}" if message else ""))
+    print(f"Monitor started as PID {pid}")
     print(f"Version: {VERSION}")
     print(f"Metrics: {CSV_FILE}")
 
 
-def stop_monitor(message: str = "", quiet: bool = False) -> None:
+def stop_pid(pid: int) -> bool:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        remove_pid_if_owned(pid)
+        return False
+    for _ in range(30):
+        if not pid_running(pid):
+            break
+        time.sleep(0.1)
+    if pid_running(pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    remove_pid_if_owned(pid)
+    return True
+
+
+def stop_monitor(message: str = "", quiet: bool = False) -> int | None:
     pid = read_pid()
     if pid is None:
         if not quiet: print("Monitor is not running")
-        return
-    if message:
-        log_event(f"stop requested: {message}")
-    os.kill(pid, signal.SIGTERM)
-    for _ in range(30):
-        if not pid_running(pid): break
-        time.sleep(0.1)
-    if pid_running(pid): os.kill(pid, signal.SIGKILL)
-    PID_FILE.unlink(missing_ok=True)
-    if not quiet: print("Monitor stopped")
+        return None
+    stopped = stop_pid(pid)
+    if stopped:
+        log_event("monitor stop" + (f": {message}" if message else ""))
+        if not quiet: print("Monitor stopped")
+        return pid
+    if not quiet: print("Monitor is not running")
+    return None
+
+
+def restart_monitor(message: str) -> None:
+    with MonitorLock():
+        previous_pid = read_pid()
+        if previous_pid is not None:
+            stop_pid(previous_pid)
+        new_pid = spawn_monitor(message)
+        detail = f": {message}" if message else ""
+        if previous_pid is None:
+            log_event(f"monitor restart{detail}")
+        else:
+            log_event(f"monitor restart from PID {previous_pid} to PID {new_pid}{detail}")
+    if previous_pid is None:
+        print(f"Monitor restarted; previous PID: none; new PID: {new_pid}")
+    else:
+        print(f"Monitor restarted; previous PID: {previous_pid}; new PID: {new_pid}")
+    print(f"Version: {VERSION}")
+    print(f"Metrics: {CSV_FILE}")
 
 
 def report() -> None:
@@ -381,20 +510,26 @@ def notification_command(args: list[str]) -> int:
     return 0
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(prog="workstation-monitor")
-    parser.add_argument("command", nargs="?", default="status")
-    parser.add_argument("rest", nargs=argparse.REMAINDER)
-    ns = parser.parse_args()
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="workstation-monitor",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Lightweight Termux workstation health monitor.",
+        epilog=dedent(HELP_TEXT),
+    )
+    parser.add_argument("command", nargs="?", default="status", help="command to run, defaults to status")
+    parser.add_argument("rest", nargs=argparse.REMAINDER, metavar="ARGS", help="command arguments")
+    ns = parser.parse_args(argv)
     ensure_layout()
     message = " ".join(ns.rest).strip()
     match ns.command:
-        case "start": start_monitor(message)
+        case "start":
+            start_message, silent = parse_start_args(ns.rest)
+            start_monitor(start_message, silent=silent)
         case "run": daemon_loop(message)
         case "stop": stop_monitor(message)
         case "restart":
-            stop_monitor(quiet=True)
-            start_monitor(message)
+            restart_monitor(message)
         case "status":
             pid = read_pid()
             print(f"Monitor running as PID {pid}" if pid else "Monitor is not running")
@@ -413,6 +548,8 @@ def main() -> int:
             label = message or "manual"; snapshot(label); print(f"Snapshot written to {SNAPSHOTS_FILE}")
         case "report": report()
         case "notification" | "notifications": return notification_command(ns.rest)
+        case "help":
+            parser.print_help()
         case "config":
             action = ns.rest[0] if ns.rest else "show"
             if action == "show": print(CONFIG_FILE.read_text(), end="")
